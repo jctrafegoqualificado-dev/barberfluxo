@@ -31,3 +31,12 @@ export const PAST_DAY_EDIT_MESSAGE =
 
 export const PAST_DAY_CREATE_MESSAGE =
   "Atendimento em dia anterior só pode ser lançado pelo dono da barbearia.";
+
+/**
+ * Falta registrada é do cliente e fica no histórico dele. Reabrir, mudar ou
+ * excluir um atendimento marcado como falta é só do dono — vale tanto para a
+ * falta que o fecha-dia marca às 23:59 quanto para a que o profissional marcou
+ * na mão, inclusive no mesmo dia.
+ */
+export const NO_SHOW_LOCK_MESSAGE =
+  "Falta registrada só pode ser alterada pelo dono da barbearia.";

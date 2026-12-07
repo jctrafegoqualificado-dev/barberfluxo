@@ -7,7 +7,7 @@ import { ptBR } from "date-fns/locale";
 import { logAudit, getClientIp } from "@/lib/audit";
 import { onlyDigits, phoneVariants } from "@/lib/phone";
 import { findClientOverlap } from "@/lib/appointments";
-import { brTodayStr, isPastDay, PAST_DAY_EDIT_MESSAGE, PAST_DAY_CREATE_MESSAGE } from "@/lib/past-day";
+import { brTodayStr, isPastDay, PAST_DAY_EDIT_MESSAGE, PAST_DAY_CREATE_MESSAGE, NO_SHOW_LOCK_MESSAGE } from "@/lib/past-day";
 
 export async function GET(req: NextRequest) {
   try {
@@ -54,19 +54,23 @@ export async function PATCH(req: NextRequest) {
     const body = await req.json();
     const { id, status, paymentMethod, serviceIds, extraPrice, extraPaymentMethod, discountPercent, subscriptionId: overrideSubscriptionId } = body;
 
-    // ── Dia anterior: só o dono altera ──
+    // ── Travas do profissional: dia anterior e falta registrada ──
     // O profissional fecha a comanda no mesmo dia; depois disso a alteração passa
-    // pelo dono. Uma consulta a mais só para quem não é OWNER.
+    // pelo dono. E falta registrada é do cliente — só o dono reverte.
+    // Uma consulta a mais só para quem não é OWNER.
     if (payload.role !== "OWNER") {
       const target = await prisma.appointment.findFirst({
         where: { id, barbershopId },
-        select: { date: true },
+        select: { date: true, status: true },
       });
       if (!target) {
         return NextResponse.json({ error: "Agendamento não encontrado" }, { status: 404 });
       }
       if (isPastDay(target.date)) {
         return NextResponse.json({ error: PAST_DAY_EDIT_MESSAGE }, { status: 403 });
+      }
+      if (target.status === "NO_SHOW") {
+        return NextResponse.json({ error: NO_SHOW_LOCK_MESSAGE }, { status: 403 });
       }
     }
 
@@ -680,9 +684,15 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: "Agendamento não encontrado" }, { status: 404 });
     }
 
-    // Dia anterior: só o dono exclui
-    if (payload.role !== "OWNER" && isPastDay(appt.date)) {
-      return NextResponse.json({ error: PAST_DAY_EDIT_MESSAGE }, { status: 403 });
+    // Dia anterior e falta registrada: só o dono exclui
+    // (sem isto, apagar o agendamento seria a porta dos fundos para sumir com a falta)
+    if (payload.role !== "OWNER") {
+      if (isPastDay(appt.date)) {
+        return NextResponse.json({ error: PAST_DAY_EDIT_MESSAGE }, { status: 403 });
+      }
+      if (appt.status === "NO_SHOW") {
+        return NextResponse.json({ error: NO_SHOW_LOCK_MESSAGE }, { status: 403 });
+      }
     }
 
     // Se o agendamento estava CONCLUÍDO e usava plano, devolve o uso ao excluir

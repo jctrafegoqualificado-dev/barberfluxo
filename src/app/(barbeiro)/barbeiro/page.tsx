@@ -619,7 +619,9 @@ function ApptActionModal({ appt, onClose, onUpdate, onDone, onSaved, onDelete }:
   onSaved: () => void;
   onDelete?: (id: string) => void;
 }) {
-  const { token } = useAuthStore();
+  const { token, user } = useAuthStore();
+  // Falta registrada é do cliente: só o dono reabre ou exclui
+  const isAdmin = user?.role === "OWNER";
   const [showPayment, setShowPayment] = useState(false);
   const [showServices, setShowServices] = useState(false);
   const [showProducts, setShowProducts] = useState(false);
@@ -1231,20 +1233,32 @@ function ApptActionModal({ appt, onClose, onUpdate, onDone, onSaved, onDelete }:
               <div className="text-center py-2">
                 <UserX className="w-10 h-10 text-red-400 mx-auto mb-2" />
                 <p className="font-semibold text-red-600">Cliente não compareceu</p>
+                <p className="text-xs text-zinc-400 mt-1">A falta fica registrada na ficha do cliente.</p>
               </div>
-              <button
-                onClick={() => { onUpdate(appt.id, "CONFIRMED"); onClose(); }}
-                className="w-full flex items-center gap-3 p-4 rounded-xl bg-zinc-50 border border-zinc-200 text-zinc-600 font-semibold hover:bg-zinc-100 active:bg-zinc-200 transition-colors text-left">
-                <XCircle className="w-5 h-5 shrink-0" />
-                <span>Reabrir atendimento</span>
-              </button>
-              {onDelete && (
-                <button
-                  onClick={() => { if (window.confirm("Excluir este agendamento permanentemente?")) { onDelete(appt.id); onClose(); } }}
-                  className="w-full flex items-center gap-3 p-4 rounded-xl bg-red-50 border border-red-200 text-red-600 font-semibold hover:bg-red-100 active:bg-red-200 transition-colors text-left">
-                  <UserX className="w-5 h-5 shrink-0" />
-                  <span>Excluir agendamento</span>
-                </button>
+              {isAdmin ? (
+                <>
+                  <button
+                    onClick={() => { onUpdate(appt.id, "CONFIRMED"); onClose(); }}
+                    className="w-full flex items-center gap-3 p-4 rounded-xl bg-zinc-50 border border-zinc-200 text-zinc-600 font-semibold hover:bg-zinc-100 active:bg-zinc-200 transition-colors text-left">
+                    <XCircle className="w-5 h-5 shrink-0" />
+                    <span>Reabrir atendimento</span>
+                  </button>
+                  {onDelete && (
+                    <button
+                      onClick={() => { if (window.confirm("Excluir este agendamento permanentemente?")) { onDelete(appt.id); onClose(); } }}
+                      className="w-full flex items-center gap-3 p-4 rounded-xl bg-red-50 border border-red-200 text-red-600 font-semibold hover:bg-red-100 active:bg-red-200 transition-colors text-left">
+                      <UserX className="w-5 h-5 shrink-0" />
+                      <span>Excluir agendamento</span>
+                    </button>
+                  )}
+                </>
+              ) : (
+                <div className="flex items-start gap-3 p-4 rounded-xl bg-zinc-50 border border-zinc-200">
+                  <Lock className="w-4 h-4 text-zinc-400 shrink-0 mt-0.5" />
+                  <p className="text-xs text-zinc-500">
+                    Só o dono pode reabrir ou excluir um atendimento marcado como falta. Fale com ele se o cliente compareceu.
+                  </p>
+                </div>
               )}
             </div>
           )}
