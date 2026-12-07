@@ -7,6 +7,7 @@ import { ptBR } from "date-fns/locale";
 import { logAudit, getClientIp } from "@/lib/audit";
 import { onlyDigits, phoneVariants } from "@/lib/phone";
 import { findClientOverlap } from "@/lib/appointments";
+import { brTodayStr, isPastDay, PAST_DAY_EDIT_MESSAGE, PAST_DAY_CREATE_MESSAGE } from "@/lib/past-day";
 
 export async function GET(req: NextRequest) {
   try {
@@ -52,6 +53,22 @@ export async function PATCH(req: NextRequest) {
     const barbershopId = payload.barbershopId!;
     const body = await req.json();
     const { id, status, paymentMethod, serviceIds, extraPrice, extraPaymentMethod, discountPercent, subscriptionId: overrideSubscriptionId } = body;
+
+    // ── Dia anterior: só o dono altera ──
+    // O profissional fecha a comanda no mesmo dia; depois disso a alteração passa
+    // pelo dono. Uma consulta a mais só para quem não é OWNER.
+    if (payload.role !== "OWNER") {
+      const target = await prisma.appointment.findFirst({
+        where: { id, barbershopId },
+        select: { date: true },
+      });
+      if (!target) {
+        return NextResponse.json({ error: "Agendamento não encontrado" }, { status: 404 });
+      }
+      if (isPastDay(target.date)) {
+        return NextResponse.json({ error: PAST_DAY_EDIT_MESSAGE }, { status: 403 });
+      }
+    }
 
     // ── Edição de serviços da comanda ──
     if (Array.isArray(serviceIds) && serviceIds.length > 0) {
@@ -388,6 +405,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Campos obrigatórios ausentes" }, { status: 400 });
     }
 
+    // Dia anterior: só o dono lança atendimento com data já passada
+    if (payload.role !== "OWNER" && String(date) < brTodayStr()) {
+      return NextResponse.json({ error: PAST_DAY_CREATE_MESSAGE }, { status: 403 });
+    }
+
     // Busca todos os serviços selecionados
     const services = await prisma.service.findMany({
       where: { id: { in: ids }, barbershopId, active: true },
@@ -656,6 +678,11 @@ export async function DELETE(req: NextRequest) {
 
     if (!appt || appt.barbershopId !== payload.barbershopId!) {
       return NextResponse.json({ error: "Agendamento não encontrado" }, { status: 404 });
+    }
+
+    // Dia anterior: só o dono exclui
+    if (payload.role !== "OWNER" && isPastDay(appt.date)) {
+      return NextResponse.json({ error: PAST_DAY_EDIT_MESSAGE }, { status: 403 });
     }
 
     // Se o agendamento estava CONCLUÍDO e usava plano, devolve o uso ao excluir

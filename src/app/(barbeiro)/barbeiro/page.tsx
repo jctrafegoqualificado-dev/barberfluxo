@@ -1284,7 +1284,7 @@ function ApptActionModal({ appt, onClose, onUpdate, onDone, onSaved, onDelete }:
 }
 
 export default function BarbeiroAgendaPage() {
-  const { token } = useAuthStore();
+  const { token, user } = useAuthStore();
   const [data, setData] = useState<DashData | null>(null);
   const [loading, setLoading] = useState(true);
   const [agendaDate, setAgendaDate] = useState(getTodayBR);
@@ -1475,6 +1475,9 @@ export default function BarbeiroAgendaPage() {
   }
 
   const isToday = agendaDate === getTodayBR();
+  // Dia anterior só o dono altera — o profissional fecha a comanda no mesmo dia
+  const isAdmin = user?.role === "OWNER";
+  const isLockedDay = !isAdmin && agendaDate < getTodayBR();
   const totalHeight = (CAL_END - CAL_START) * PX_PER_HOUR;
   const hours = Array.from({ length: CAL_END - CAL_START + 1 }, (_, i) => CAL_START + i);
 
@@ -1651,6 +1654,14 @@ export default function BarbeiroAgendaPage() {
 
       {/* Agenda — Calendário */}
       <div className="bg-white rounded-xl border border-zinc-100 shadow-sm overflow-hidden">
+        {isLockedDay && (
+          <div className="px-4 py-2.5 bg-zinc-50 border-b border-zinc-100 flex items-center gap-2">
+            <Lock className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+            <p className="text-xs text-zinc-500">
+              Dia já fechado — só o dono altera atendimento de dia anterior. Fale com ele se precisar corrigir algo.
+            </p>
+          </div>
+        )}
         {/* Header */}
         <div className="px-4 py-3 border-b border-zinc-100 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -1679,15 +1690,19 @@ export default function BarbeiroAgendaPage() {
               <Package className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Vender</span>
             </button>
-            <button onClick={() => setShowBloquear(true)}
-              className="flex items-center gap-1.5 text-xs font-semibold text-red-500 border border-red-200 bg-red-50 hover:bg-red-100 px-3 py-1.5 rounded-lg transition-colors">
-              <Lock className="w-3.5 h-3.5" /> Bloquear
-            </button>
-            <button onClick={() => setShowNovoAgendamento(true)}
-              className="flex items-center gap-1.5 text-xs font-bold bg-primary hover:bg-primary/90 text-white px-3 py-1.5 rounded-lg transition-colors">
-              <Plus className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Novo</span>
-            </button>
+            {!isLockedDay && (
+              <>
+                <button onClick={() => setShowBloquear(true)}
+                  className="flex items-center gap-1.5 text-xs font-semibold text-red-500 border border-red-200 bg-red-50 hover:bg-red-100 px-3 py-1.5 rounded-lg transition-colors">
+                  <Lock className="w-3.5 h-3.5" /> Bloquear
+                </button>
+                <button onClick={() => setShowNovoAgendamento(true)}
+                  className="flex items-center gap-1.5 text-xs font-bold bg-primary hover:bg-primary/90 text-white px-3 py-1.5 rounded-lg transition-colors">
+                  <Plus className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Novo</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
 
@@ -1759,7 +1774,7 @@ export default function BarbeiroAgendaPage() {
                 className="absolute inset-0 cursor-crosshair"
                 style={{ zIndex: 0 }}
                 onClick={(e) => {
-                  if (didDrag.current) return;
+                  if (didDrag.current || isLockedDay) return;
                   const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
                   const rawMins = (e.clientY - rect.top) / PX_PER_MIN + CAL_START * 60;
                   const snapped = Math.round(rawMins / 15) * 15;
@@ -1828,14 +1843,14 @@ export default function BarbeiroAgendaPage() {
                 return (
                   <div
                     key={a.id}
-                    draggable
+                    draggable={!isLockedDay}
                     style={{
                       top: `${top}px`,
                       height: `${height}px`,
                       left: `calc(${leftPct}% + 2px)`,
                       width: `calc(${widthPct}% - 4px)`,
                     }}
-                    className={`absolute ${bg} rounded-lg px-2 py-1 z-20 overflow-hidden cursor-grab select-none active:brightness-90`}
+                    className={`absolute ${bg} rounded-lg px-2 py-1 z-20 overflow-hidden select-none ${isLockedDay ? "cursor-default" : "cursor-grab active:brightness-90"}`}
                     onDragStart={(e) => {
                       draggingId.current = a.id;
                       const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -1843,7 +1858,7 @@ export default function BarbeiroAgendaPage() {
                       setTimeout(() => { (e.target as HTMLElement).style.opacity = "0.45"; }, 0);
                     }}
                     onDragEnd={(e) => { (e.target as HTMLElement).style.opacity = "1"; draggingId.current = null; }}
-                    onClick={() => { if (didDrag.current) return; setSelectedAppt(a); }}
+                    onClick={() => { if (didDrag.current || isLockedDay) return; setSelectedAppt(a); }}
                   >
                     <div className="flex items-start gap-1 h-full">
                       <div className="flex-1 min-w-0">
@@ -1922,6 +1937,7 @@ export default function BarbeiroAgendaPage() {
 
       {/* FAB */}
       <button
+        hidden={isLockedDay}
         onClick={() => setShowNovoAgendamento(true)}
         className="fixed bottom-6 right-6 z-40 flex items-center gap-2 bg-primary hover:bg-primary/90 active:scale-95 text-white font-bold px-5 py-3.5 rounded-2xl shadow-xl transition-all text-sm">
         <Plus className="w-5 h-5" />

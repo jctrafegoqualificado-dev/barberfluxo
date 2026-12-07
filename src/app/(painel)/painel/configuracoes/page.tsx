@@ -127,7 +127,6 @@ export default function ConfiguracoesPage() {
   const [savingPrebilling, setSavingPrebilling] = useState(false);
   const [prebillingSaved, setPrebillingSaved] = useState(false);
   const [autoNoShowEnabled, setAutoNoShowEnabled] = useState(true);
-  const [autoNoShowHours, setAutoNoShowHours] = useState("24");
   const [savingNoShow, setSavingNoShow] = useState(false);
   const [noShowSaved, setNoShowSaved] = useState(false);
   const [retentionEnabled, setRetentionEnabled] = useState(false);
@@ -161,7 +160,6 @@ export default function ConfiguracoesPage() {
         if (d.prebillingReminderEnabled !== undefined) setPrebillingEnabled(Boolean(d.prebillingReminderEnabled));
         if (d.prebillingReminderDays !== undefined) setPrebillingDays(String(d.prebillingReminderDays));
         if (d.autoNoShowEnabled !== undefined) setAutoNoShowEnabled(Boolean(d.autoNoShowEnabled));
-        if (d.autoNoShowHours !== undefined) setAutoNoShowHours(String(d.autoNoShowHours));
         if (d.discountServicesEnabled !== undefined) setDiscountServicesEnabled(Boolean(d.discountServicesEnabled));
         if (d.discountServicesMax !== undefined) setDiscountServicesMax(String(d.discountServicesMax));
         if (d.discountProductsEnabled !== undefined) setDiscountProductsEnabled(Boolean(d.discountProductsEnabled));
@@ -305,7 +303,7 @@ export default function ConfiguracoesPage() {
     await fetch("/api/barbershop/financeiro", {
       method: "PATCH",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ autoNoShowEnabled, autoNoShowHours: Number(autoNoShowHours) }),
+      body: JSON.stringify({ autoNoShowEnabled }),
     });
     setSavingNoShow(false);
     setNoShowSaved(true);
@@ -687,23 +685,24 @@ export default function ConfiguracoesPage() {
         </div>
       </Card>
 
-      {/* Marcação Automática de Ausência */}
+      {/* Fecha-dia automático */}
       <Card>
         <h2 className="text-base font-semibold text-zinc-900 mb-1 flex items-center gap-2">
-          <UserX className="w-4 h-4 text-primary" /> Marcação Automática de Ausência
+          <UserX className="w-4 h-4 text-primary" /> Fecha-dia automático
         </h2>
         <p className="text-xs text-zinc-400 mb-4">
-          Agendamentos não fechados são marcados como <span className="font-medium text-zinc-600">NO_SHOW</span> automaticamente após o tempo configurado.
-          O barbeiro tem até esse prazo para fechar o atendimento manualmente.
+          Às <span className="font-medium text-zinc-600">23:59</span>, todo atendimento do dia que ficou sem a comanda fechada
+          é registrado como <span className="font-medium text-zinc-600">falta</span> e sai da lista de atendimentos em aberto.
+          O profissional tem até o fim do dia para fechar a comanda.
         </p>
 
         <div className="flex items-center justify-between mb-4">
           <div>
-            <p className="text-sm font-medium text-zinc-800">Ativar marcação automática</p>
+            <p className="text-sm font-medium text-zinc-800">Fechar o dia automaticamente</p>
             <p className="text-xs text-zinc-400">
               {autoNoShowEnabled
-                ? `Agendamentos não fechados viram NO_SHOW após ${autoNoShowHours}h`
-                : "Desativado — barbeiros fecham manualmente"}
+                ? "Às 23:59, comanda não fechada vira falta"
+                : "Desativado — os atendimentos ficam em aberto até alguém fechar"}
             </p>
           </div>
           <button
@@ -715,26 +714,10 @@ export default function ConfiguracoesPage() {
           </button>
         </div>
 
-        {autoNoShowEnabled && (
-          <div className="mb-4">
-            <label className="block text-xs text-zinc-500 mb-1">Janela de tempo para o barbeiro fechar</label>
-            <select
-              value={autoNoShowHours}
-              onChange={(e) => setAutoNoShowHours(e.target.value)}
-              className="w-full rounded-lg border border-zinc-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary bg-white"
-            >
-              <option value="4">4 horas</option>
-              <option value="8">8 horas</option>
-              <option value="12">12 horas</option>
-              <option value="24">24 horas (recomendado)</option>
-              <option value="48">48 horas</option>
-              <option value="72">72 horas</option>
-            </select>
-            <p className="text-xs text-zinc-400 mt-1.5">
-              Agendamentos de mais de {autoNoShowHours}h atrás ainda CONFIRMED/PENDING serão marcados como NO_SHOW no próximo ciclo.
-            </p>
-          </div>
-        )}
+        <p className="text-xs text-zinc-400 mb-4">
+          A falta fica no histórico do cliente e nos relatórios. Se o atendimento aconteceu e só faltou fechar a comanda,
+          o dono reabre pela agenda — profissionais não alteram dias anteriores.
+        </p>
 
         <div className="flex justify-end">
           <Button variant="primary" size="sm" onClick={saveNoShow} disabled={savingNoShow}>
