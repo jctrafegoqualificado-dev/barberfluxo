@@ -5,12 +5,17 @@ import { format } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { setCronHealth } from "@/lib/cron-health";
 import { getEntitlements } from "@/lib/entitlements";
+import { appointmentStartsAt } from "@/lib/appointmentTime";
 
 const DEFAULT_MESSAGE = `Olá {{nome}}! 😊
 
 Lembramos que você tem um horário de *{{servico}}* marcado para *{{data}}* às *{{hora}}* com *{{profissional}}* no(a) *{{empresa}}*.
 
-Podemos confirmar sua presença? Responda com *SIM* para confirmar ou *NÃO* para cancelar.`;
+Até lá!`;
+
+// Com "Pedir confirmação" ligado, a mensagem sempre termina pedindo SIM/NÃO —
+// a resposta é tratada em /api/v1/barbershops/[slug]/reminder-reply (n8n).
+const CONFIRMATION_QUESTION = "Podemos confirmar sua presença? Responda com *SIM* para confirmar ou *NÃO* para cancelar.";
 
 /**
  * Reminder Cron Job — Multi-Tenant
@@ -60,6 +65,7 @@ export async function GET(req: NextRequest) {
         name: true,
         reminderMinutes: true,
         reminderMessage: true,
+        reminderAskConfirmation: true,
         saasPlan: true,
         saasStatus: true,
         saasExpiresAt: true,
@@ -90,15 +96,17 @@ export async function GET(req: NextRequest) {
       const windowStart = new Date(now.getTime() + (reminderMinutes - 7.5) * 60 * 1000);
       const windowEnd = new Date(now.getTime() + (reminderMinutes + 7.5) * 60 * 1000);
 
-      // Busca agendamentos elegíveis
+      // Busca agendamentos elegíveis. A faixa de dias é folgada (±1 dia): o dia em UTC
+      // não bate com o de SP perto da meia-noite; o filtro exato vem logo abaixo.
+      const DAY_MS = 24 * 60 * 60 * 1000;
       const appointments = await prisma.appointment.findMany({
         where: {
           barbershopId: shop.id,
           reminderSent: false,
           status: { in: ["PENDING", "CONFIRMED"] },
           date: {
-            gte: new Date(windowStart.toISOString().slice(0, 10) + "T00:00:00"),
-            lte: new Date(windowEnd.toISOString().slice(0, 10) + "T23:59:59"),
+            gte: new Date(new Date(windowStart.getTime() - DAY_MS).toISOString().slice(0, 10) + "T00:00:00Z"),
+            lte: new Date(new Date(windowEnd.getTime() + DAY_MS).toISOString().slice(0, 10) + "T23:59:59Z"),
           },
         },
         include: {
@@ -108,11 +116,9 @@ export async function GET(req: NextRequest) {
         },
       });
 
-      // Filtra pela janela exata (usando startTime do agendamento)
+      // Filtra pela janela exata (horário do agendamento no fuso de São Paulo)
       const eligible = appointments.filter((appt) => {
-        const [h, m] = appt.startTime.split(":").map(Number);
-        const apptDateTime = new Date(appt.date);
-        apptDateTime.setHours(h, m, 0, 0);
+        const apptDateTime = appointmentStartsAt(appt.date, appt.startTime);
         return apptDateTime >= windowStart && apptDateTime <= windowEnd;
       });
 
@@ -120,7 +126,10 @@ export async function GET(req: NextRequest) {
 
       console.log(`📱 [Reminder Job] ${shop.name}: ${eligible.length} reminders to send`);
 
-      const messageTemplate = shop.reminderMessage || DEFAULT_MESSAGE;
+      const baseTemplate = shop.reminderMessage || DEFAULT_MESSAGE;
+      const messageTemplate = shop.reminderAskConfirmation && !/\bSIM\b/i.test(baseTemplate)
+        ? `${baseTemplate}\n\n${CONFIRMATION_QUESTION}`
+        : baseTemplate;
 
       for (const appt of eligible) {
         const clientPhone = appt.client?.phone;

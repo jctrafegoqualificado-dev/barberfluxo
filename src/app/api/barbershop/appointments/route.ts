@@ -8,6 +8,7 @@ import { logAudit, getClientIp } from "@/lib/audit";
 import { onlyDigits, phoneVariants } from "@/lib/phone";
 import { findClientOverlap } from "@/lib/appointments";
 import { brTodayStr, isPastDay, PAST_DAY_EDIT_MESSAGE, PAST_DAY_CREATE_MESSAGE, NO_SHOW_LOCK_MESSAGE } from "@/lib/past-day";
+import { notifyWaitlistSlotOpened, markWaitlistBooked } from "@/lib/waitlist";
 
 export async function GET(req: NextRequest) {
   try {
@@ -23,6 +24,16 @@ export async function GET(req: NextRequest) {
       const endOfDay = new Date(date + "T23:59:59.999Z");
       where.date = { gte: startOfDay, lte: endOfDay };
     }
+    // Intervalo (visão Semana da agenda): ?from=AAAA-MM-DD&to=AAAA-MM-DD, no máximo 14 dias
+    const from = searchParams.get("from");
+    const to = searchParams.get("to");
+    if (!date && from && to) {
+      const ok = /^\d{4}-\d{2}-\d{2}$/;
+      if (!ok.test(from) || !ok.test(to) || to < from || (Date.parse(to) - Date.parse(from)) / 86_400_000 > 13) {
+        return NextResponse.json({ error: "Intervalo inválido (até 14 dias)" }, { status: 400 });
+      }
+      where.date = { gte: new Date(from + "T00:00:00Z"), lte: new Date(to + "T23:59:59.999Z") };
+    }
     if (barberId) where.barberId = barberId;
     if (payload.role === "BARBER") {
       const barber = await prisma.barber.findUnique({ where: { userId: payload.id } });
@@ -36,7 +47,7 @@ export async function GET(req: NextRequest) {
         barber: { include: { user: { select: { name: true } } } },
         service: true,
         services: { include: { service: { select: { id: true, name: true, price: true, duration: true } } } },
-        subscription: { select: { id: true, status: true, plan: { select: { name: true, planServices: { select: { serviceId: true } } } } } },
+        subscription: { select: { id: true, status: true, usesThisCycle: true, plan: { select: { name: true, maxUses: true, planServices: { select: { serviceId: true } } } } } },
       },
       orderBy: [{ date: "asc" }, { startTime: "asc" }],
     });
@@ -86,10 +97,19 @@ export async function PATCH(req: NextRequest) {
       const totalPrice = services.reduce((sum, s) => sum + s.price, 0);
       const totalDuration = services.reduce((sum, s) => sum + s.duration, 0);
 
-      const current = await prisma.appointment.findUnique({ where: { id } });
+      const current = await prisma.appointment.findUnique({
+        where: { id },
+        include: {
+          service: { select: { id: true, name: true } },
+          services: { select: { service: { select: { id: true, name: true } } } },
+        },
+      });
       if (!current || current.barbershopId !== barbershopId) {
         return NextResponse.json({ error: "Agendamento não encontrado" }, { status: 404 });
       }
+      const beforeServices = current.services.length > 0
+        ? current.services.map((s) => s.service)
+        : current.service ? [current.service] : [];
 
       const [h, m] = current.startTime.split(":").map(Number);
       const endMin = h * 60 + m + totalDuration;
@@ -116,6 +136,27 @@ export async function PATCH(req: NextRequest) {
           })),
         });
       });
+
+      // ── Audit: troca de serviços da comanda ──
+      // Os serviços de assinante entram na divisão do pool (cada serviço do plano conta 1),
+      // então toda troca fica registrada com quem fez, quando e o que era antes.
+      const idsKey = (list: { id: string }[]) => list.map((s) => s.id).sort().join(",");
+      if (idsKey(beforeServices) !== idsKey(services)) {
+        void logAudit({
+          barbershopId,
+          userId:    payload.id,
+          userEmail: payload.email,
+          userRole:  payload.role,
+          action:    "SERVICES_CHANGE",
+          entity:    "Appointment",
+          entityId:  id,
+          diff: {
+            before: { services: beforeServices.map((s) => s.name), price: current.price, status: current.status },
+            after:  { services: services.map((s) => s.name), price: totalPrice, status: status ?? current.status },
+          },
+          ip: getClientIp(req),
+        });
+      }
 
       const updated = await prisma.appointment.findUnique({
         where: { id },
@@ -243,10 +284,22 @@ export async function PATCH(req: NextRequest) {
     if (body.price !== undefined) updateData.price = body.price;
     if (extraPaymentMethod) updateData.extraPaymentMethod = extraPaymentMethod;
 
+    // Check-in ("Chegou"): true marca a hora de chegada, false desfaz.
+    if (typeof body.arrived === "boolean") updateData.arrivedAt = body.arrived ? new Date() : null;
+
+    // Gorjeta: 100% do barbeiro, fora do faturamento e da base de comissão.
+    if (body.tipAmount !== undefined) {
+      const tip = Math.max(0, Math.round(Number(body.tipAmount) * 100) / 100);
+      if (!Number.isFinite(tip)) return NextResponse.json({ error: "Gorjeta inválida" }, { status: 400 });
+      updateData.tipAmount = tip;
+      updateData.tipPaymentMethod = tip > 0 ? (body.tipPaymentMethod || paymentMethod || null) : null;
+    }
+
     // Aplica desconto se informado:
     // - Para assinante: o front já envia extraPrice descontado; aqui só salvamos discountPercent
     // - Para não-assinante: aplicamos o desconto sobre o price atual do appointment
-    if (discountPercent !== undefined && discountPercent > 0) {
+    // 0 também é gravado: tirar o desconto ao reabrir a comanda zera o que estava salvo
+    if (discountPercent !== undefined && Number.isFinite(Number(discountPercent))) {
       updateData.discountPercent = Math.min(100, Math.max(0, Number(discountPercent)));
     }
     if (extraPrice !== undefined) {
@@ -261,6 +314,18 @@ export async function PATCH(req: NextRequest) {
     if (!previousState || previousState.barbershopId !== barbershopId) {
       return NextResponse.json({ error: "Agendamento não encontrado" }, { status: 404 });
     }
+
+    // Assinatura que não está em dia (atrasada, cancelada…) e a comanda foi fechada como avulso:
+    // o cliente pagou o serviço, então o atendimento deixa de ser do plano. Antes ele seguia
+    // ligado à assinatura e o barbeiro recebia a cota do pote em vez da comissão do avulso.
+    if (status === "DONE" && paymentMethod && paymentMethod !== "SUBSCRIPTION" && previousState.subscriptionId) {
+      const linked = await prisma.subscription.findUnique({ where: { id: previousState.subscriptionId }, select: { status: true } });
+      if (linked && linked.status !== "ACTIVE") updateData.subscriptionId = null;
+    }
+
+    // Hora da conclusão: o caixa do dia conta o atendimento por ela.
+    if (status === "DONE" && previousState.status !== "DONE") updateData.completedAt = new Date();
+    else if (status && status !== "DONE" && previousState.status === "DONE") updateData.completedAt = null;
 
     // Vincula assinatura retroativamente (cliente virou assinante após agendar)
     if (overrideSubscriptionId && !previousState.subscriptionId) {
@@ -283,7 +348,13 @@ export async function PATCH(req: NextRequest) {
     const appointment = await prisma.appointment.update({
       where: { id },
       data: updateData,
-      include: { subscription: true, client: true, barbershop: true },
+      include: {
+        subscription: true,
+        client: true,
+        barbershop: true,
+        service: { select: { name: true } },
+        services: { select: { service: { select: { name: true } } } },
+      },
     });
 
     // ── DONE: Abate uso do plano (só se não era DONE antes — previne double-click) ──
@@ -351,6 +422,11 @@ export async function PATCH(req: NextRequest) {
       }
     }
 
+    // ── Lista de espera: cancelamento abre vaga ──
+    if (status === "CANCELLED" && previousState.status !== "CANCELLED" && previousState.status !== "DONE") {
+      void notifyWaitlistSlotOpened({ barbershopId, date: appointment.date, barberId: appointment.barberId, startTime: appointment.startTime });
+    }
+
     // ── Audit: mudança de status ──
     if (status && previousState.status !== status) {
       void logAudit({
@@ -375,7 +451,16 @@ export async function PATCH(req: NextRequest) {
       const protocol = host.includes("localhost") ? "http" : "https";
       const appUrl = `${protocol}://${host}`;
 
-      const defaultDoneMsg = `✅ *Atendimento Concluído!*\n\nOlá *${appointment.client.name.split(" ")[0]}*, seu atendimento no *${appointment.barbershop.name}* foi finalizado. Obrigado pela preferência! 🙏\n\n⭐ *O que achou do seu atendimento?* Avalie em 10 segundos e ganhe *+10 pontos* de fidelidade:\n🔗 ${appUrl}/avaliar/${appointment.id}`;
+      // Lista o que foi feito para o próprio cliente conferir — é quem sabe se fez
+      // Corte + Barba ou só o Corte (os serviços contam na divisão do pool de assinaturas).
+      const servicosFeitos = appointment.services.length > 0
+        ? appointment.services.map((s) => s.service.name).join(" + ")
+        : appointment.service?.name;
+      const servicosLinha = servicosFeitos
+        ? `\n\n✂️ *Serviços realizados:* ${servicosFeitos}\nAlgo não confere? É só avisar a barbearia.`
+        : "";
+
+      const defaultDoneMsg = `✅ *Atendimento Concluído!*\n\nOlá *${appointment.client.name.split(" ")[0]}*, seu atendimento no *${appointment.barbershop.name}* foi finalizado. Obrigado pela preferência! 🙏${servicosLinha}\n\n⭐ *O que achou do seu atendimento?* Avalie em 10 segundos e ganhe *+10 pontos* de fidelidade:\n🔗 ${appUrl}/avaliar/${appointment.id}`;
       const defaultCancelledMsg = `⚠️ *Agendamento Cancelado*\n\nOlá *${appointment.client.name.split(" ")[0]}*, seu agendamento para o dia ${format(new Date(appointment.date), "dd/MM")} às ${appointment.startTime} foi cancelado. Se houver dúvidas, entre em contato.`;
 
       const msg = status === "DONE"
@@ -398,7 +483,7 @@ export async function POST(req: NextRequest) {
     const barbershopId = payload.barbershopId!;
     await requireActiveSubscription(barbershopId);
     const body = await req.json();
-    const { clientName, clientPhone, barberId, serviceId, serviceIds, date, startTime, force, beneficiaryName } = body;
+    const { clientName, clientPhone, barberId, serviceId, serviceIds, date, startTime, force, beneficiaryName, noPlan } = body;
 
     // Aceita serviceIds (array multi-serviço) OU serviceId (legado, único)
     const ids: string[] = Array.isArray(serviceIds) && serviceIds.length > 0
@@ -469,6 +554,9 @@ export async function POST(req: NextRequest) {
           include: { plan: { include: { allowedBarbers: true } } },
         })
       : null;
+
+    // Assinante que passou do limite do plano e o dono escolheu cobrar como avulso
+    if (noPlan === true) subscription = null;
 
     // ── Sprint 1: Bloqueia se assinatura vencida ──
     if (subscription && new Date(subscription.nextBillingDate) < new Date()) {
@@ -574,6 +662,7 @@ export async function POST(req: NextRequest) {
       }
       const appt = await tx.appointment.create({
         data: {
+          source: "PANEL",
           date: appointmentDate,
           startTime,
           endTime,
@@ -646,7 +735,10 @@ export async function POST(req: NextRequest) {
       // Cliente existente + futuro: mantém o template atual (custom ou padrão)
       parts.push(shopInfo?.aiMensagemConfirmacaoAgendamento || defaultConfirmMsg);
     }
-    sendWhatsAppNotification(barbershopId, clientPhone, parts.join("\n\n")).catch(console.error);
+    // "Enviar confirmação pelo WhatsApp" desmarcado no painel → não manda (padrão: manda).
+    if (body.notifyClient !== false) {
+      sendWhatsAppNotification(barbershopId, clientPhone, parts.join("\n\n")).catch(console.error);
+    }
 
     // ── Automação de WhatsApp: aviso ao barbeiro (não notifica se o criador for o próprio barbeiro) ──
     void notifyBarberNewAppointment({
@@ -658,6 +750,9 @@ export async function POST(req: NextRequest) {
       servicesLabel: servicesStr,
       createdByUserId: payload.id,
     });
+
+    // Quem estava na lista de espera desse dia e foi encaixado sai da fila.
+    void markWaitlistBooked({ barbershopId, phone: clientPhone, date });
 
     return NextResponse.json({ appointment }, { status: 201 });
   } catch (e: unknown) {
@@ -727,6 +822,11 @@ export async function DELETE(req: NextRequest) {
     await prisma.appointment.delete({
       where: { id },
     });
+
+    // Excluir um horário que ainda ia acontecer também abre vaga para a lista de espera.
+    if (appt.status === "CONFIRMED" || appt.status === "PENDING") {
+      void notifyWaitlistSlotOpened({ barbershopId: appt.barbershopId, date: appt.date, barberId: appt.barberId, startTime: appt.startTime });
+    }
 
     // ── Audit: exclusão de agendamento ──
     void logAudit({
