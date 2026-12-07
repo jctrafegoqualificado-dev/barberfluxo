@@ -519,6 +519,13 @@ export default function AgendaView({ mode = "owner" }: { mode?: "owner" | "barbe
   const dateObj = new Date(date + "T12:00:00");
   const todayStr = localDateStr();
   const isToday = date === todayStr;
+  // Dia anterior e falta registrada são do dono: o profissional vê, mas não mexe
+  const lockedDay = barberMode && date < todayStr;
+  const lockedReason = lockedDay
+    ? "Dia já fechado. Só o dono altera atendimento de dia anterior."
+    : barberMode && selected?.status === "NO_SHOW"
+      ? "Falta registrada na ficha do cliente. Só o dono reabre ou exclui."
+      : null;
   // "Sexta, 16 de outubro" — só a primeira letra maiúscula
   const longDayLabel = view === "week" ? (() => {
     const mon = new Date(dateObj); mon.setDate(mon.getDate() - ((mon.getDay() + 6) % 7));
@@ -666,7 +673,7 @@ export default function AgendaView({ mode = "owner" }: { mode?: "owner" | "barbe
           <div className="absolute inset-0 bg-ink/50" onClick={() => setSheetOpen(false)} />
           <div role="dialog" aria-modal="true" aria-label={`Horário de ${selected.client.name}`}
             className="relative bg-surface w-full sm:max-w-md rounded-t-[18px] sm:rounded-[18px] max-h-[88vh] overflow-y-auto">
-            <AppointmentDetails appt={selected} onClose={() => setSheetOpen(false)} {...detailActions} />
+            <AppointmentDetails appt={selected} onClose={() => setSheetOpen(false)} lockedReason={lockedReason} {...detailActions} />
           </div>
         </div>
       )}
@@ -683,10 +690,12 @@ export default function AgendaView({ mode = "owner" }: { mode?: "owner" | "barbe
                 <Package className="w-[18px] h-[18px]" />
               </button>
             )}
-            <button type="button" onClick={() => setShowBloqueio(true)} aria-label="Bloquear horário"
-              className="w-11 h-11 rounded-[10px] border border-control bg-surface text-ink inline-flex items-center justify-center">
-              <Lock className="w-[18px] h-[18px]" />
-            </button>
+            {!lockedDay && (
+              <button type="button" onClick={() => setShowBloqueio(true)} aria-label="Bloquear horário"
+                className="w-11 h-11 rounded-[10px] border border-control bg-surface text-ink inline-flex items-center justify-center">
+                <Lock className="w-[18px] h-[18px]" />
+              </button>
+            )}
             <label className="relative w-11 h-11 rounded-[10px] border border-control bg-surface text-ink inline-flex items-center justify-center cursor-pointer">
               <Calendar className="w-[18px] h-[18px]" aria-hidden />
               <span className="sr-only">Escolher data</span>
@@ -751,14 +760,18 @@ export default function AgendaView({ mode = "owner" }: { mode?: "owner" | "barbe
                 <Package className="w-4 h-4" /> Vender produto
               </button>
             )}
-            <button type="button" onClick={() => setShowBloqueio(true)}
-              className="h-[42px] px-3.5 rounded-[10px] border border-control bg-surface text-ink text-sm font-semibold inline-flex items-center gap-2 hover:bg-surface-3">
-              <Lock className="w-4 h-4" /> Bloquear horário
-            </button>
-            <button type="button" onClick={() => setShowAgendamento(true)}
-              className="h-[42px] px-4 rounded-[10px] bg-primary hover:bg-primary/90 text-white text-sm font-semibold inline-flex items-center gap-2">
-              <Plus className="w-4 h-4" /> Novo agendamento
-            </button>
+            {!lockedDay && (
+              <>
+                <button type="button" onClick={() => setShowBloqueio(true)}
+                  className="h-[42px] px-3.5 rounded-[10px] border border-control bg-surface text-ink text-sm font-semibold inline-flex items-center gap-2 hover:bg-surface-3">
+                  <Lock className="w-4 h-4" /> Bloquear horário
+                </button>
+                <button type="button" onClick={() => setShowAgendamento(true)}
+                  className="h-[42px] px-4 rounded-[10px] bg-primary hover:bg-primary/90 text-white text-sm font-semibold inline-flex items-center gap-2">
+                  <Plus className="w-4 h-4" /> Novo agendamento
+                </button>
+              </>
+            )}
           </div>
         </header>
 
@@ -854,6 +867,7 @@ export default function AgendaView({ mode = "owner" }: { mode?: "owner" | "barbe
                         {/* Clique em espaço vazio → novo agendamento naquele horário */}
                         <div className="absolute inset-0 cursor-crosshair" style={{ zIndex: 0 }}
                           onClick={(e) => {
+                            if (lockedDay) return;
                             const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
                             const snapped = Math.round((e.clientY - rect.top) / (ROW_H * 3)) * 15;
                             const totalMins = Math.max(0, Math.min(TOTAL_MINS - 15, snapped)) + START_HOUR * 60;
@@ -908,7 +922,7 @@ export default function AgendaView({ mode = "owner" }: { mode?: "owner" | "barbe
                               role="button"
                               tabIndex={0}
                               aria-label={`${a.startTime} ${a.client.name}, ${servicesLabel(a)}, ${cardNote(a)}`}
-                              draggable={isOpenStatus(a.status)}
+                              draggable={isOpenStatus(a.status) && !lockedDay}
                               onDragStart={(e) => {
                                 draggingId.current = a.id;
                                 dragOffset.current = e.clientY - (e.currentTarget as HTMLElement).getBoundingClientRect().top;
@@ -1008,7 +1022,7 @@ export default function AgendaView({ mode = "owner" }: { mode?: "owner" | "barbe
 
           {/* Detalhes ao lado (computador largo) */}
           <aside aria-label="Detalhes do horário" className={view === "week" ? "hidden" : "hidden xl:flex w-[348px] shrink-0 bg-surface border border-line rounded-2xl flex-col overflow-hidden"}>
-            <AppointmentDetails appt={selected} {...detailActions} />
+            <AppointmentDetails appt={selected} lockedReason={lockedReason} {...detailActions} />
           </aside>
         </div>
       </div>

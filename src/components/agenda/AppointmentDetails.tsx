@@ -37,10 +37,12 @@ function startsIn(appt: Appointment) {
  * cliente, horário, profissional, serviços, observação, últimas visitas e ações.
  */
 export default function AppointmentDetails({
-  appt, onClose, onConclude, onToggleArrived, onStatus, onReopen, onDelete,
+  appt, onClose, onConclude, onToggleArrived, onStatus, onReopen, onDelete, lockedReason,
 }: {
   appt: Appointment | null;
   onClose?: () => void;
+  /** Quando vem preenchido, o painel vira só leitura e explica por quê. */
+  lockedReason?: string | null;
   onConclude: (a: Appointment) => void;
   onToggleArrived: (a: Appointment) => void;
   onStatus: (a: Appointment, status: "NO_SHOW" | "CANCELLED") => void;
@@ -153,7 +155,9 @@ export default function AppointmentDetails({
 
       {/* Ações */}
       <div className="mt-auto flex flex-col gap-2 px-5 pt-4 pb-5 border-t border-line-2">
-        {open ? (
+        {lockedReason ? (
+          <p className="text-[13px] text-ink-3">{lockedReason}</p>
+        ) : open ? (
           <>
             <button type="button" onClick={() => onConclude(appt)}
               className="h-[46px] rounded-[10px] bg-primary hover:bg-primary/90 text-white text-[15px] font-semibold">

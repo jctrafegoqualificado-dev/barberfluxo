@@ -412,13 +412,12 @@ function AgendamentoSection({ slug, shopName, regras, setRegras, ret, setRet, di
         </div>
       </ToggleRow>
 
-      <ToggleRow title="Marcar falta sozinho" checked={regras.autoNoShowEnabled} onChange={(v) => r({ autoNoShowEnabled: v })}
-        text={regras.autoNoShowEnabled ? `Se ninguém fechar a comanda em ${regras.autoNoShowHours} h depois do horário, o atendimento vira falta.` : "Os horários ficam em aberto até alguém fechar a comanda ou marcar a falta."}>
-        <div className="flex flex-col gap-2">
-          <span className="text-[13px] font-semibold text-ink-2">Prazo para o barbeiro fechar o atendimento</span>
-          <Pills label="Prazo para fechar o atendimento" value={regras.autoNoShowHours} onChange={(v) => r({ autoNoShowHours: v })}
-            options={[[4, "4 h"], [8, "8 h"], [12, "12 h"], [24, "24 h · recomendado"], [48, "48 h"], [72, "72 h"]]} />
-        </div>
+      <ToggleRow title="Fechar o dia às 23:59" checked={regras.autoNoShowEnabled} onChange={(v) => r({ autoNoShowEnabled: v })}
+        text={regras.autoNoShowEnabled ? "Às 23:59, todo atendimento do dia que ficou sem comanda fechada vira falta e sai da lista de abertos. O profissional tem até o fim do dia para fechar." : "Os horários ficam em aberto até alguém fechar a comanda ou marcar a falta."}>
+        <p className="text-[13px] text-ink-3">
+          A falta fica registrada na ficha do cliente e nos relatórios. Se o atendimento aconteceu e só faltou fechar a comanda,
+          só o dono reabre pela agenda — profissionais não alteram falta nem dia anterior.
+        </p>
       </ToggleRow>
 
       <div className="rounded-xl border border-line-2 p-4 flex flex-col gap-3">

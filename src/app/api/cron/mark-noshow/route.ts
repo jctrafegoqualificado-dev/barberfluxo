@@ -1,17 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { setCronHealth } from "@/lib/cron-health";
+import { brTodayStr } from "@/lib/past-day";
 
 /**
- * Mark-NoShow Cron — Multi-Tenant
+ * Fecha-dia — Multi-Tenant
  *
- * Roda diariamente às 2h BRT e marca como NO_SHOW agendamentos que:
- *  - Estão CONFIRMED ou PENDING
- *  - Pertencem a uma barbearia com autoNoShowEnabled = true
- *  - Passaram mais de autoNoShowHours horas sem fechamento
+ * Roda às 23:59 de Brasília (02:59 UTC, ver vercel.json) e marca como NO_SHOW
+ * todo agendamento que terminou o dia sem a comanda fechada:
+ *  - Está CONFIRMED ou PENDING
+ *  - É de hoje ou de algum dia anterior (sobra que escapou de um ciclo)
+ *  - Pertence a uma barbearia com autoNoShowEnabled = true
  *
- * O barbeiro tem até o número de horas configurado (padrão 24h) para
- * fechar manualmente o agendamento antes de virar NO_SHOW automaticamente.
+ * A falta fica registrada (histórico do cliente, risco de falta e relatórios) e
+ * o horário sai da lista de atendimentos em aberto. O dono ainda pode reabrir o
+ * atendimento pela agenda se o profissional esqueceu de fechar uma comanda.
  */
 export async function GET(req: NextRequest) {
   const startedAt = Date.now();
@@ -19,7 +22,7 @@ export async function GET(req: NextRequest) {
     // CVE-5: CRON_SECRET ausente bloqueia o endpoint (nunca silencia a proteção)
     const CRON_SECRET = process.env.CRON_SECRET;
     if (!CRON_SECRET) {
-      console.error("[mark-noshow] CRON_SECRET não configurado — endpoint bloqueado");
+      console.error("[fecha-dia] CRON_SECRET não configurado — endpoint bloqueado");
       return NextResponse.json({ error: "Misconfigured" }, { status: 500 });
     }
     const authHeader = req.headers.get("authorization");
@@ -28,67 +31,46 @@ export async function GET(req: NextRequest) {
     if (providedSecret !== CRON_SECRET) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
-    const now = new Date();
 
-    // Busca barbearias com auto-noshow ativado
+    // Barbearias com o fecha-dia ligado
     const shops = await prisma.barbershop.findMany({
       where: { autoNoShowEnabled: true, active: true },
-      select: { id: true, autoNoShowHours: true },
+      select: { id: true },
     });
 
     if (shops.length === 0) {
-      return NextResponse.json({ ok: true, marked: 0, shops: 0 });
+      const empty = { marked: 0, shops: 0 };
+      await setCronHealth("mark-noshow", "ok", Date.now() - startedAt, empty);
+      return NextResponse.json({ ok: true, ...empty });
     }
+
+    // Fim do dia em Brasília: tudo que é de hoje para trás entra no corte.
+    // O job roda às 02:59 UTC, quando em Brasília ainda é 23:59 do dia anterior —
+    // por isso "hoje" aqui já é o dia que está terminando.
+    const todayStr = brTodayStr();
+    const [year, month, day] = todayStr.split("-").map(Number);
+    const endOfToday = new Date(Date.UTC(year, month - 1, day, 23, 59, 59, 999));
 
     let totalMarked = 0;
 
     for (const shop of shops) {
-      const gracePeriodMs = (shop.autoNoShowHours || 24) * 60 * 60 * 1000;
-      const cutoff = new Date(now.getTime() - gracePeriodMs);
-
-      // Data e hora do corte no fuso BRT
-      const brCutoffStr = new Intl.DateTimeFormat("sv", {
-        timeZone: "America/Sao_Paulo",
-      }).format(cutoff);
-      const [brYear, brMonth, brDay] = brCutoffStr.split("-").map(Number);
-      const cutoffDate = new Date(Date.UTC(brYear, brMonth - 1, brDay, 0, 0, 0, 0));
-      const cutoffHHMM = new Intl.DateTimeFormat("en", {
-        timeZone: "America/Sao_Paulo",
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: false,
-      }).format(cutoff);
-
-      // Candidatos desta barbearia
-      const candidates = await prisma.appointment.findMany({
+      const { count } = await prisma.appointment.updateMany({
         where: {
           barbershopId: shop.id,
           status: { in: ["CONFIRMED", "PENDING"] },
-          date: { lte: cutoffDate },
+          date: { lte: endOfToday },
         },
-        select: { id: true, date: true, startTime: true },
-      });
-
-      // Filtra: apenas os que o startTime já passou do corte
-      const toMark = candidates.filter((a) => {
-        const apptDateStr = a.date.toISOString().split("T")[0];
-        if (apptDateStr < brCutoffStr) return true; // dias anteriores: marcar todos
-        return a.startTime <= cutoffHHMM;            // mesmo dia: só se passou do corte
-      });
-
-      if (toMark.length === 0) continue;
-
-      const { count } = await prisma.appointment.updateMany({
-        where: { id: { in: toMark.map((a) => a.id) } },
         data: { status: "NO_SHOW" },
       });
 
-      totalMarked += count;
-      console.log(`[mark-noshow] Barbearia ${shop.id}: ${count} marcados (janela ${shop.autoNoShowHours}h)`);
+      if (count > 0) {
+        totalMarked += count;
+        console.log(`[fecha-dia] Barbearia ${shop.id}: ${count} marcados como falta`);
+      }
     }
 
-    console.log(`[mark-noshow] Total: ${totalMarked} NO_SHOW em ${shops.length} barbearias`);
-    const result = { marked: totalMarked, shops: shops.length };
+    console.log(`[fecha-dia] ${todayStr}: ${totalMarked} faltas em ${shops.length} barbearias`);
+    const result = { marked: totalMarked, shops: shops.length, day: todayStr };
     await setCronHealth("mark-noshow", "ok", Date.now() - startedAt, result);
     return NextResponse.json({ ok: true, ...result });
   } catch (e: unknown) {

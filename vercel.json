@@ -27,7 +27,7 @@
     },
     {
       "path": "/api/cron/mark-noshow",
-      "schedule": "0 2 * * *"
+      "schedule": "59 2 * * *"
     },
     {
       "path": "/api/cron/check-saas-expiry",
